@@ -1,0 +1,327 @@
+from sqlalchemy import (
+    Column, Integer, String, Boolean,
+    ForeignKey, TIMESTAMP, Date, Text,
+    UniqueConstraint
+)
+from sqlalchemy.orm import relationship
+from sqlalchemy.sql import func
+from core.database import Base
+from sqlalchemy import Index
+
+# =====================================================
+# ACADEMIC YEARS
+# =====================================================
+class AcademicYear(Base):
+    __tablename__ = "academic_years"
+
+    id = Column(Integer, primary_key=True)
+    year_label = Column(String(20), unique=True, nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    is_current = Column(Boolean, default=False)
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+
+# =====================================================
+# DEPARTMENTS
+# =====================================================
+class Department(Base):
+    __tablename__ = "departments"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), unique=True, nullable=False)
+    description = Column(Text)
+    status = Column(String(20), default="ACTIVE")
+    created_at = Column(TIMESTAMP, server_default=func.now())
+    updated_at = Column(TIMESTAMP, server_default=func.now())
+
+
+# =====================================================
+# CLASSES
+# =====================================================
+class Class(Base):
+    __tablename__ = "classes"
+
+    class_id = Column(Integer, primary_key=True)
+    class_number = Column(Integer, nullable=False)
+
+    department_id = Column(Integer, ForeignKey("departments.id"))
+    academic_year_id = Column(Integer, ForeignKey("academic_years.id"))
+    status = Column(String(20), default="ACTIVE")
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    department = relationship("Department")
+    academic_year = relationship("AcademicYear")
+
+
+# =====================================================
+# SECTIONS
+# =====================================================
+class Section(Base):
+    __tablename__ = "sections"
+
+    section_id = Column(Integer, primary_key=True)
+    section_name = Column(String(50), unique=True, nullable=False)
+
+
+# =====================================================
+# CLASS SECTIONS
+# =====================================================
+class ClassSection(Base):
+    __tablename__ = "class_sections"
+
+    id = Column(Integer, primary_key=True)
+
+    class_id = Column(
+        Integer,
+        ForeignKey("classes.class_id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    section_id = Column(
+        Integer,
+        ForeignKey("sections.section_id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    academic_year_id = Column(
+        Integer,
+        ForeignKey("academic_years.id")
+    )
+
+    class_teacher_id = Column(
+        String(20),
+        ForeignKey("teachers.id", ondelete="SET NULL")
+    )
+
+    room_number = Column(String(20))
+
+    capacity = Column(Integer, default=40)
+    status = Column(String(20), default="ACTIVE")
+
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint(
+            "class_id",
+            "section_id",
+            "academic_year_id",
+            name="unique_class_section_year"
+        ),
+    )
+
+    class_obj = relationship("Class")
+    section = relationship("Section")
+    academic_year = relationship("AcademicYear")
+
+
+# =====================================================
+# SUBJECTS
+# =====================================================
+class Subject(Base):
+    __tablename__ = "subjects"
+
+    id = Column(Integer, primary_key=True)
+    subject_name = Column(String(100), nullable=False)
+    subject_code = Column(String(20), unique=True, nullable=False)
+
+    department_id = Column(Integer, ForeignKey("departments.id"))
+    is_elective = Column(Boolean, default=False)
+    status = Column(String(20), default="ACTIVE")
+
+    created_at = Column(TIMESTAMP, server_default=func.now())
+    updated_at = Column(TIMESTAMP, server_default=func.now())
+
+    department = relationship("Department")
+
+
+# =====================================================
+# CLASS SUBJECT MAPPING
+# =====================================================
+class ClassSubject(Base):
+    __tablename__ = "class_subjects"
+
+    id = Column(Integer, primary_key=True)
+
+    class_id = Column(
+        Integer,
+        ForeignKey("classes.class_id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    subject_id = Column(
+        Integer,
+        ForeignKey("subjects.id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    is_mandatory = Column(Boolean, default=True)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "class_id",
+            "subject_id",
+            name="unique_class_subject"
+        ),
+    )
+
+    class_obj = relationship("Class")
+    subject = relationship("Subject")
+
+
+# =====================================================
+# TEACHING ASSIGNMENTS
+# =====================================================
+class TeachingAssignment(Base):
+    __tablename__ = "teaching_assignments"
+
+    id = Column(Integer, primary_key=True)
+
+    teacher_id = Column(String(20), nullable=False)
+
+    class_section_id = Column(
+        Integer,
+        ForeignKey("class_sections.id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    subject_id = Column(
+        Integer,
+        ForeignKey("subjects.id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    academic_year_id = Column(
+        Integer,
+        ForeignKey("academic_years.id"),
+        nullable=False
+    )
+
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint(
+            "teacher_id",
+            "class_section_id",
+            "subject_id",
+            "academic_year_id",
+            name="unique_teaching_assignment"
+        ),
+    )
+
+    class_section = relationship("ClassSection")
+    subject = relationship("Subject")
+    academic_year = relationship("AcademicYear")
+
+
+# =====================================================
+# ELECTIVE GROUPS
+# =====================================================
+class ElectiveGroup(Base):
+    __tablename__ = "elective_groups"
+
+    id = Column(Integer, primary_key=True)
+
+    class_id = Column(
+        Integer,
+        ForeignKey("classes.class_id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    group_name = Column(String(100), nullable=False)
+
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    class_obj = relationship("Class")
+
+
+class ElectiveGroupSubject(Base):
+    __tablename__ = "elective_group_subjects"
+
+    id = Column(Integer, primary_key=True)
+
+    group_id = Column(
+        Integer,
+        ForeignKey("elective_groups.id", ondelete="CASCADE")
+    )
+
+    subject_id = Column(
+        Integer,
+        ForeignKey("subjects.id", ondelete="CASCADE")
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "group_id",
+            "subject_id",
+            name="unique_group_subject"
+        ),
+    )
+
+    group = relationship("ElectiveGroup")
+    subject = relationship("Subject")
+
+
+# =====================================================
+# STUDENT SUBJECT ENROLLMENT
+# =====================================================
+class StudentSubjectEnrollment(Base):
+    __tablename__ = "student_subject_enrollments"
+
+    id = Column(Integer, primary_key=True)
+
+    student_id = Column(String(20), nullable=False)
+
+    subject_id = Column(
+        Integer,
+        ForeignKey("subjects.id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    academic_year_id = Column(
+        Integer,
+        ForeignKey("academic_years.id"),
+        nullable=False
+    )
+
+    class_section_id = Column(
+        Integer,
+        ForeignKey("class_sections.id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint(
+            "student_id",
+            "subject_id",
+            "academic_year_id",
+            name="unique_student_subject_year"
+        ),
+        Index("idx_enrollment_section", "class_section_id"),
+        Index("idx_enrollment_student", "student_id"),
+    )
+
+    subject = relationship("Subject")
+    academic_year = relationship("AcademicYear")
+    class_section = relationship("ClassSection")
+
+
+# =====================================================
+# AUDIT LOGS
+# =====================================================
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True)
+    action = Column(String(50), nullable=False)
+    entity = Column(String(100), nullable=False)
+    entity_id = Column(String(50), nullable=False)
+    performed_by = Column(String(50), nullable=False)
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    __table_args__ = (
+        Index("idx_audit_entity", "entity"),
+        Index("idx_audit_performed_by", "performed_by"),
+    )

@@ -1,93 +1,480 @@
 # sms-service
 
+# 📚 Academic Microservice
 
+**Product Backend Engineering — TrueByte Innovation LLP**
 
-## Getting started
+---
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## 📌 Overview
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+The **Academic Microservice** is a core backend service responsible for managing academic structure and relationships within the School ERP system.
 
-## Add your files
+It handles:
 
-* [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+* Academic Years
+* Departments
+* Classes & Sections
+* Subjects
+* Class–Subject Mapping
+* Teaching Assignments
+* Student–Subject Enrollments
+* Automated Enrollment Workflows
+* Audit Logging
+
+This service follows a **microservice architecture** and communicates with:
+
+* 👨‍🏫 **Teacher Service**
+* 👨‍🎓 **Student Service**
+
+---
+
+# 🏗 Architecture
+
+This service is built using:
+
+* **FastAPI**
+* **SQLAlchemy ORM**
+* **PostgreSQL**
+* **Pydantic (DTO Validation)**
+* **BackgroundTasks (Async Processing)**
+
+It follows:
+
+* Clean layered structure
+* Strict database constraints
+* Role-based access control
+* Background processing for heavy operations
+* Microservice validation via internal tokens
+
+---
+
+# 📂 Project Structure
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.truebyteinnovation.com/sms/sms-service.git
-git branch -M main
-git push -uf origin main
+academic_service/
+│
+├── core/
+│   ├── database.py
+│   ├── security.py
+│   └── config.py
+│
+├── models/
+│   └── sql_models.py
+│
+├── schemas/
+│   └── dto.py
+│
+├── services/
+│   ├── teacher_client.py
+│   └── student_client.py
+│
+├── routes.py
+└── main.py
 ```
 
-## Integrate with your tools
+---
 
-* [Set up project integrations](https://gitlab.truebyteinnovation.com/sms/sms-service/-/settings/integrations)
+# 🗄 Database Models
 
-## Collaborate with your team
+### ✅ AcademicYear
 
-* [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+* year_label (unique)
+* start_date
+* end_date
+* is_current
 
-## Test and Deploy
+### ✅ Department
 
-Use the built-in continuous integration in GitLab.
+* name (unique)
+* description
+* status (ACTIVE / INACTIVE)
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+### ✅ Class
 
-***
+* class_number
+* department_id (FK)
+* academic_year_id (FK)
+* status (ACTIVE / ARCHIVED)
 
-# Editing this README
+### ✅ Section
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+* section_name (unique)
 
-## Suggestions for a good README
+### ✅ ClassSection
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+* class_id (FK)
+* section_id (FK)
+* academic_year_id (FK)
+* class_teacher_id (FK → teachers service)
+* capacity
+* status
 
-## Name
-Choose a self-explaining name for your project.
+Unique constraint:
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+```
+(class_id, section_id, academic_year_id)
+```
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+### ✅ Subject
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+* subject_name
+* subject_code (unique)
+* department_id (FK)
+* is_elective
+* status
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+### ✅ ClassSubject
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+Maps subjects to classes.
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+Unique constraint:
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+```
+(class_id, subject_id)
+```
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+### ✅ TeachingAssignment
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+Maps:
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+```
+teacher → class_section → subject → academic_year
+```
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+Unique constraint:
 
-## License
-For open source projects, say how it is licensed.
+```
+(teacher_id, class_section_id, subject_id, academic_year_id)
+```
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+### ✅ StudentSubjectEnrollment
+
+Maps:
+
+```
+student → subject → class_section → academic_year
+```
+
+Unique constraint:
+
+```
+(student_id, subject_id, academic_year_id)
+```
+
+Indexed for:
+
+* student_id
+* class_section_id
+
+### ✅ AuditLog
+
+Tracks all actions performed by users.
+
+---
+
+# 🔐 Role-Based Access Control
+
+Roles Supported:
+
+* `ADMIN`
+* `TEACHER`
+
+Authorization enforced using:
+
+```
+require_role(["ADMIN"])
+require_role(["ADMIN", "TEACHER"])
+```
+
+---
+
+# 🔄 Microservice Communication
+
+## Teacher Service
+
+Used to:
+
+* Validate teacher existence
+* Fetch teacher department
+
+## Student Service
+
+Used to:
+
+* Validate student existence
+* Fetch students by class-section
+* Count students for capacity validation
+
+All internal requests:
+
+* Authenticated using internal service token
+* Timeout protected
+* Error handled (504 / 502 cases)
+
+---
+
+# ⚙ Core Features
+
+---
+
+## 1️⃣ Academic Year Management
+
+* Create
+* Update (only if current)
+* Delete (only if no classes exist)
+* List
+
+---
+
+## 2️⃣ Department Management
+
+* Create
+* Update
+* Soft delete (INACTIVE)
+* List (only ACTIVE shown)
+
+---
+
+## 3️⃣ Class & Section Management
+
+* Create class
+* Archive class
+* Create section
+* Delete section (if not in use)
+* Create class-section mapping
+* Assign class teacher
+
+---
+
+## 4️⃣ Subject Management
+
+* Create subject
+* Update subject
+* Soft delete subject
+* List active subjects
+
+---
+
+## 5️⃣ Class–Subject Mapping
+
+When a subject is assigned to a class:
+
+* ClassSubject mapping is created
+* Background auto-enrollment is triggered
+* All students in active class-sections get enrolled automatically
+
+---
+
+## 6️⃣ Teaching Assignment Validation
+
+Before assigning teacher:
+
+System verifies:
+
+* Subject exists & ACTIVE
+* Academic year matches class-section
+* Teacher department matches subject department
+* Teacher department matches class department
+
+Prevents cross-department assignments.
+
+---
+
+## 7️⃣ Student Subject Enrollment
+
+### Manual Enrollment:
+
+* Validates student existence
+* Validates subject ACTIVE
+* Validates class-subject mapping
+* Enforces section capacity
+* Prevents duplicates
+
+---
+
+## 8️⃣ Automatic Enrollment
+
+Triggered when:
+
+* Subject assigned to class
+* Or manual auto-enroll endpoint used
+
+Uses:
+
+```
+bulk_save_objects()
+```
+
+Includes:
+
+* Duplicate protection
+* Capacity enforcement
+* Academic year consistency
+
+Runs in background (non-blocking API).
+
+---
+
+# 📊 Enrollment Query APIs
+
+Supports:
+
+### 🔍 Filtered Enrollment Listing
+
+```
+GET /student-subject-enrollments
+```
+
+Optional filters:
+
+* student_id
+* class_section_id
+* academic_year_id
+* subject_id
+
+Pagination:
+
+* limit (max 500)
+* offset
+
+Returns:
+
+```
+{
+  count,
+  limit,
+  offset,
+  data: [...]
+}
+```
+
+---
+
+### 📘 Enrollments by Class Section
+
+```
+GET /class-sections/{cs_id}/enrollments
+```
+
+---
+
+### 📚 Subjects by Student
+
+```
+GET /students/{student_id}/subjects
+```
+
+Optional:
+
+* academic_year_id
+
+---
+
+# 🚀 Performance Optimizations
+
+* Indexed enrollment queries
+* Bulk insert for mass enrollment
+* Background task processing
+* Query filtering instead of full-table scans
+* Limit cap protection
+
+Scales safely to 1000+ students per class-section.
+
+---
+
+# 🛡 Data Integrity Protections
+
+* Unique constraints on all critical mappings
+* Foreign key enforcement
+* Status checks before operations
+* Academic year matching validation
+* Capacity enforcement
+* Duplicate prevention
+* Safe exception handling (no internal error leakage)
+
+---
+
+# 🔎 Error Handling Strategy
+
+* 400 → Validation errors
+* 404 → Not found
+* 409 → Conflict (duplicate)
+* 502/504 → External service failure
+* 500 → Internal server error (sanitized)
+
+---
+
+# 🧠 Design Principles Followed
+
+* Single responsibility
+* Clear entity boundaries
+* Strict referential integrity
+* No schema modification during feature expansion
+* Safe microservice communication
+* Clean transactional boundaries
+* Background processing for heavy tasks
+
+---
+
+# 📦 Setup Instructions
+
+### 1️⃣ Install Dependencies
+
+```
+pip install -r requirements.txt
+```
+
+### 2️⃣ Configure Environment
+
+Set:
+
+```
+DATABASE_URL=
+STUDENT_SERVICE_URL=
+TEACHER_SERVICE_URL=
+INTERNAL_SERVICE_TOKEN=
+```
+
+---
+
+### 3️⃣ Run Service
+
+```
+uvicorn main:app --reload
+```
+
+---
+
+# 🧪 API Documentation
+
+Swagger UI:
+
+```
+http://localhost:8000/docs
+```
+
+---
+
+# 🏁 Current Stability Status
+
+✔ Production-safe
+✔ Fully relationally consistent
+✔ Auto-enrollment enabled
+✔ Queryable enrollment data
+✔ Role-protected endpoints
+✔ No schema breakage
+✔ Microservice-safe
+
+---
+
+# 📈 Future Enhancements (Optional)
+
+* Enrollment analytics endpoints
+* Academic year locking mechanism
+* Caching layer (Redis)
+* Async HTTP client (httpx)
+* Event-driven Kafka integration
+* Soft delete for enrollments
+* Teacher workload reporting
+
