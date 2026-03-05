@@ -236,3 +236,51 @@ class StudentSubjectEnrollmentOut(BaseModel):
     class_section_id: int
 
     model_config = ConfigDict(from_attributes=True)
+
+
+# =====================================================
+# ACADEMIC TERM
+# =====================================================
+class AcademicTermCreate(StrictBase):
+    academic_year_id: int
+    term_number: int = Field(..., ge=1, le=20)
+    term_name: str = Field(..., min_length=2, max_length=50)
+    start_date: date
+    end_date: date
+    is_current: Optional[bool] = False
+
+
+class AcademicTermUpdate(StrictBase):
+    term_number: Optional[int] = Field(None, ge=1, le=20)
+    term_name: Optional[str] = Field(None, min_length=2, max_length=50)
+    start_date: Optional[date]
+    end_date: Optional[date]
+    is_current: Optional[bool]
+
+
+class AcademicTermOut(BaseModel):
+    id: int
+    academic_year_id: int
+    term_number: int
+    term_name: str
+    start_date: date
+    end_date: date
+    is_current: bool
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CurrentTermLookupOut(BaseModel):
+    academic_year_id: int
+    has_current_term: bool
+    current_term: Optional[AcademicTermOut] = None
+
+
+class AcademicStructureCheckpointOut(BaseModel):
+    academic_year_id: int
+    has_current_year: bool
+    has_any_terms: bool
+    has_current_term: bool
+    term_count: int
+    current_term: Optional[AcademicTermOut] = None
+    module_flags: dict[str, bool]

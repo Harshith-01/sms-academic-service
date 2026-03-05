@@ -7,6 +7,7 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from core.database import Base
 from sqlalchemy import Index
+from sqlalchemy import text as sql_text
 
 # =====================================================
 # ACADEMIC YEARS
@@ -20,6 +21,39 @@ class AcademicYear(Base):
     end_date = Column(Date, nullable=False)
     is_current = Column(Boolean, default=False)
     created_at = Column(TIMESTAMP, server_default=func.now())
+
+
+# =====================================================
+# ACADEMIC TERMS
+# =====================================================
+class AcademicTerm(Base):
+    __tablename__ = "academic_terms"
+
+    id = Column(Integer, primary_key=True)
+    academic_year_id = Column(
+        Integer,
+        ForeignKey("academic_years.id", ondelete="CASCADE"),
+        nullable=False
+    )
+    term_number = Column(Integer, nullable=False)
+    term_name = Column(String(50), nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    is_current = Column(Boolean, default=False)
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("academic_year_id", "term_number", name="unique_term_per_year"),
+        Index("idx_term_year", "academic_year_id"),
+        Index(
+            "unique_current_term_per_year",
+            "academic_year_id",
+            unique=True,
+            postgresql_where=sql_text("is_current = true")
+        ),
+    )
+
+    academic_year = relationship("AcademicYear")
 
 
 # =====================================================
@@ -325,3 +359,12 @@ class AuditLog(Base):
         Index("idx_audit_entity", "entity"),
         Index("idx_audit_performed_by", "performed_by"),
     )
+
+
+# =====================================================
+# TEACHERS (Reference only for FK resolution)
+# =====================================================
+class Teacher(Base):
+    __tablename__ = "teachers"
+
+    id = Column(String(20), primary_key=True)

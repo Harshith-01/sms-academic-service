@@ -1,6 +1,6 @@
 
 
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import and_
@@ -10,6 +10,7 @@ from core.security import require_role
 
 from models.sql_models import (
     AcademicYear,
+    AcademicTerm,
     Department,
     Class,
     Section,
@@ -31,8 +32,10 @@ from services.student_client import (
     validate_student_exists,
     get_section_student_count
 )
+import logging
 
 router = APIRouter(prefix="/academic", tags=["Academic Service"])
+logger = logging.getLogger(__name__)
 
 
 # =====================================================
@@ -74,7 +77,7 @@ def bulk_auto_enroll_students(
         if not student_list:
             return
 
-        if len(student_list) > cs.capacity:
+        if cs.capacity is not None and len(student_list) > cs.capacity:
             student_list = student_list[:cs.capacity]
         
         existing = db.query(StudentSubjectEnrollment.student_id).filter(
@@ -188,6 +191,207 @@ def delete_academic_year(
     db.commit()
 
     return {"message": "Academic year deleted"}
+
+
+# =====================================================
+# ACADEMIC TERM
+# =====================================================
+
+@router.post("/academic-terms", response_model=AcademicTermOut)
+def create_academic_term(
+    data: AcademicTermCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN"]))
+):
+    if data.end_date <= data.start_date:
+        raise HTTPException(400, "End date must be after start date")
+
+    if not db.get(AcademicYear, data.academic_year_id):
+        raise HTTPException(404, "Academic year not found")
+
+    try:
+        if data.is_current:
+            db.query(AcademicTerm).filter(
+                AcademicTerm.academic_year_id == data.academic_year_id,
+                AcademicTerm.is_current == True
+            ).update({"is_current": False})
+
+        term = AcademicTerm(**data.model_dump())
+        db.add(term)
+
+        log_action(db, "CREATE", "AcademicTerm", "NEW", user["user_id"])
+        db.commit()
+        db.refresh(term)
+        return term
+
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Academic term already exists")
+
+
+@router.patch("/academic-terms/{term_id}")
+def update_academic_term(
+    term_id: int,
+    data: AcademicTermUpdate,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN"]))
+):
+    term = db.get(AcademicTerm, term_id)
+    if not term:
+        raise HTTPException(404, "Academic term not found")
+
+    updates = data.model_dump(exclude_unset=True)
+
+    start_date = updates.get("start_date", term.start_date)
+    end_date = updates.get("end_date", term.end_date)
+    if end_date <= start_date:
+        raise HTTPException(400, "End date must be after start date")
+
+    try:
+        if updates.get("is_current") is True:
+            db.query(AcademicTerm).filter(
+                AcademicTerm.academic_year_id == term.academic_year_id,
+                AcademicTerm.id != term.id,
+                AcademicTerm.is_current == True
+            ).update({"is_current": False})
+
+        for k, v in updates.items():
+            setattr(term, k, v)
+
+        log_action(db, "UPDATE", "AcademicTerm", term_id, user["user_id"])
+        db.commit()
+        return {"message": "Academic term updated"}
+
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Duplicate term number for this academic year")
+
+
+@router.delete("/academic-terms/{term_id}")
+def delete_academic_term(
+    term_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN"]))
+):
+    term = db.get(AcademicTerm, term_id)
+    if not term:
+        raise HTTPException(404, "Academic term not found")
+
+    db.delete(term)
+    log_action(db, "DELETE", "AcademicTerm", term_id, user["user_id"])
+    db.commit()
+    return {"message": "Academic term deleted"}
+
+
+@router.get("/academic-terms", response_model=list[AcademicTermOut])
+def list_academic_terms(
+    academic_year_id: int | None = None,
+    is_current: bool | None = None,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "TEACHER"]))
+):
+    query = db.query(AcademicTerm)
+
+    if academic_year_id is not None:
+        query = query.filter(AcademicTerm.academic_year_id == academic_year_id)
+
+    if is_current is not None:
+        query = query.filter(AcademicTerm.is_current == is_current)
+
+    return query.order_by(AcademicTerm.academic_year_id, AcademicTerm.term_number).all()
+
+
+@router.get("/academic-years/{year_id}/terms", response_model=list[AcademicTermOut])
+def list_terms_by_academic_year(
+    year_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "TEACHER"]))
+):
+    if not db.get(AcademicYear, year_id):
+        raise HTTPException(404, "Academic year not found")
+
+    return db.query(AcademicTerm).filter(
+        AcademicTerm.academic_year_id == year_id
+    ).order_by(AcademicTerm.term_number).all()
+
+
+@router.get("/academic-years/{year_id}/current-term", response_model=CurrentTermLookupOut)
+def get_current_term_by_academic_year(
+    year_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "TEACHER"]))
+):
+    if not db.get(AcademicYear, year_id):
+        raise HTTPException(404, "Academic year not found")
+
+    term = db.query(AcademicTerm).filter(
+        AcademicTerm.academic_year_id == year_id,
+        AcademicTerm.is_current == True
+    ).first()
+
+    return {
+        "academic_year_id": year_id,
+        "has_current_term": term is not None,
+        "current_term": term,
+    }
+
+
+@router.get("/academic-structure/checkpoint", response_model=AcademicStructureCheckpointOut)
+def academic_structure_checkpoint(
+    academic_year_id: int | None = None,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "TEACHER"]))
+):
+    """
+    Readiness endpoint for future modules (transfers, promotions, exams, marks, attendance).
+    Keeps existing academic-year flows unchanged while exposing term-layer readiness.
+    """
+    year = None
+    if academic_year_id is not None:
+        year = db.get(AcademicYear, academic_year_id)
+        if not year:
+            raise HTTPException(404, "Academic year not found")
+    else:
+        year = db.query(AcademicYear).filter(AcademicYear.is_current == True).first()
+
+    if not year:
+        return {
+            "academic_year_id": 0,
+            "has_current_year": False,
+            "has_any_terms": False,
+            "has_current_term": False,
+            "term_count": 0,
+            "current_term": None,
+            "module_flags": {
+                "transfers_ready": False,
+                "promotions_ready": False,
+                "exams_ready": False,
+                "marks_ready": False,
+                "attendance_ready": False,
+            },
+        }
+
+    terms_query = db.query(AcademicTerm).filter(AcademicTerm.academic_year_id == year.id)
+    term_count = terms_query.count()
+    current_term = terms_query.filter(AcademicTerm.is_current == True).first()
+
+    terms_ready = term_count > 0 and current_term is not None
+
+    return {
+        "academic_year_id": year.id,
+        "has_current_year": True,
+        "has_any_terms": term_count > 0,
+        "has_current_term": current_term is not None,
+        "term_count": term_count,
+        "current_term": current_term,
+        "module_flags": {
+            "transfers_ready": terms_ready,
+            "promotions_ready": terms_ready,
+            "exams_ready": terms_ready,
+            "marks_ready": terms_ready,
+            "attendance_ready": terms_ready,
+        },
+    }
 
 
 # =====================================================
@@ -736,8 +940,8 @@ def list_student_subject_enrollments(
     class_section_id: int | None = None,
     academic_year_id: int | None = None,
     subject_id: int | None = None,
-    limit: int = 100,
-    offset: int = 0,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     user=Depends(require_role(["ADMIN", "TEACHER"]))
 ):
@@ -750,9 +954,6 @@ def list_student_subject_enrollments(
     - subject_id
     Supports pagination.
     """
-
-    if limit > 500:
-        raise HTTPException(400, "Limit cannot exceed 500")
 
     query = db.query(StudentSubjectEnrollment)
 
@@ -939,9 +1140,14 @@ def assign_subject_to_class(
         db.rollback()
         raise HTTPException(409, "Subject already assigned to class")
 
-    except Exception as e:
+    except HTTPException:
         db.rollback()
-        raise HTTPException(500, f"An error occurred during assignment: {str(e)}")
+        raise
+
+    except Exception:
+        db.rollback()
+        logger.exception("Class subject assignment failed")
+        raise HTTPException(500, "Internal server error")
 
 @router.delete("/classes/{class_id}/subjects/{subject_id}")
 def remove_subject_from_class(
@@ -1079,9 +1285,10 @@ def auto_enroll_student(
         if bulk_objects:
             try:
                 db.bulk_save_objects(bulk_objects)
-            except Exception as e:
+            except Exception:
                 db.rollback()
-                raise HTTPException(500, f"Enrollment failed: {str(e)}")
+                logger.exception("Bulk enrollment failed")
+                raise HTTPException(500, "Enrollment failed")
 
         log_action(
             db,
@@ -1098,6 +1305,7 @@ def auto_enroll_student(
         db.rollback()
         raise
 
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(500, f"An error occurred: {str(e)}")
+        logger.exception("Auto enrollment failed")
+        raise HTTPException(500, "Internal server error")
