@@ -32,6 +32,7 @@ from services.student_client import (
     validate_student_exists,
     get_section_student_count
 )
+from services.assessment_client import is_assessment_service_ready
 import logging
 
 router = APIRouter(prefix="/academic", tags=["Academic Service"])
@@ -355,6 +356,7 @@ def academic_structure_checkpoint(
         year = db.query(AcademicYear).filter(AcademicYear.is_current == True).first()
 
     if not year:
+        assessment_ready = is_assessment_service_ready()
         return {
             "academic_year_id": 0,
             "has_current_year": False,
@@ -365,9 +367,11 @@ def academic_structure_checkpoint(
             "module_flags": {
                 "transfers_ready": False,
                 "promotions_ready": False,
-                "exams_ready": False,
-                "marks_ready": False,
+                "exams_ready": assessment_ready,
+                "marks_ready": assessment_ready,
+                "assignments_ready": assessment_ready,
                 "attendance_ready": False,
+                "assessment_service_ready": assessment_ready,
             },
         }
 
@@ -376,6 +380,7 @@ def academic_structure_checkpoint(
     current_term = terms_query.filter(AcademicTerm.is_current == True).first()
 
     terms_ready = term_count > 0 and current_term is not None
+    assessment_ready = is_assessment_service_ready()
 
     return {
         "academic_year_id": year.id,
@@ -387,9 +392,11 @@ def academic_structure_checkpoint(
         "module_flags": {
             "transfers_ready": terms_ready,
             "promotions_ready": terms_ready,
-            "exams_ready": terms_ready,
-            "marks_ready": terms_ready,
+            "exams_ready": terms_ready and assessment_ready,
+            "marks_ready": terms_ready and assessment_ready,
+            "assignments_ready": terms_ready and assessment_ready,
             "attendance_ready": terms_ready,
+            "assessment_service_ready": assessment_ready,
         },
     }
 

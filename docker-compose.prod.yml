@@ -1,0 +1,24 @@
+version: "3.9"
+
+services:
+  academic-service:
+    image: ${CI_REGISTRY_IMAGE}:${IMAGE_TAG:-latest}
+    container_name: academic-service
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      TEACHER_SERVICE_URL: ${TEACHER_SERVICE_URL:-http://teacher-service:8000}
+      STUDENT_SERVICE_URL: ${STUDENT_SERVICE_URL:-http://student-service:8000}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth-service:8000}
+      ASSESSMENT_SERVICE_URL: ${ASSESSMENT_SERVICE_URL:-http://assessment-service:8000}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+    ports:
+      - "8003:8000"
+    networks:
+      - school-network
+
+networks:
+  school-network:
+    external: true
