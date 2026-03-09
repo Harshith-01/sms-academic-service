@@ -1,11 +1,13 @@
 # services/student_client.py
 
 import requests
+import os
 from fastapi import HTTPException, status
 from core.config import STUDENT_SERVICE_URL, INTERNAL_SERVICE_TOKEN
 
 
 TIMEOUT_SECONDS = 3
+INTERNAL_SERVICE_NAME = os.getenv("INTERNAL_SERVICE_NAME", "academic-service")
 
 
 def validate_student_exists(student_id: str):
@@ -17,7 +19,8 @@ def validate_student_exists(student_id: str):
         response = requests.get(
             f"{STUDENT_SERVICE_URL}/students/{student_id}",
             headers={
-                "Authorization": f"Bearer {INTERNAL_SERVICE_TOKEN}"
+                "Authorization": f"Bearer {INTERNAL_SERVICE_TOKEN}",
+                "X-Internal-Service": INTERNAL_SERVICE_NAME,
             },
             timeout=TIMEOUT_SECONDS
         )
@@ -63,7 +66,8 @@ def get_section_student_count(class_id: int, section_id: int):
                 "section_id": section_id
             },
             headers={
-                "Authorization": f"Bearer {INTERNAL_SERVICE_TOKEN}"
+                "Authorization": f"Bearer {INTERNAL_SERVICE_TOKEN}",
+                "X-Internal-Service": INTERNAL_SERVICE_NAME,
             },
             timeout=TIMEOUT_SECONDS
         )
@@ -104,7 +108,8 @@ def get_students_by_section(class_id: int, section_id: int):
                 "section_id": section_id
             },
             headers={
-                "Authorization": f"Bearer {INTERNAL_SERVICE_TOKEN}"
+                "Authorization": f"Bearer {INTERNAL_SERVICE_TOKEN}",
+                "X-Internal-Service": INTERNAL_SERVICE_NAME,
             },
             timeout=TIMEOUT_SECONDS
         )

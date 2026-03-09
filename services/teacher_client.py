@@ -1,11 +1,13 @@
 # services/teacher_client.py
 
 import requests
+import os
 from fastapi import HTTPException, status
 from core.config import TEACHER_SERVICE_URL, INTERNAL_SERVICE_TOKEN
 
 
 TIMEOUT_SECONDS = 3
+INTERNAL_SERVICE_NAME = os.getenv("INTERNAL_SERVICE_NAME", "academic-service")
 
 
 def get_teacher_details(teacher_id: str):
@@ -19,7 +21,8 @@ def get_teacher_details(teacher_id: str):
         response = requests.get(
             f"{TEACHER_SERVICE_URL}/teachers/{teacher_id}",
             headers={
-                "Authorization": f"Bearer {INTERNAL_SERVICE_TOKEN}"
+                "Authorization": f"Bearer {INTERNAL_SERVICE_TOKEN}",
+                "X-Internal-Service": INTERNAL_SERVICE_NAME,
             },
             timeout=TIMEOUT_SECONDS
         )

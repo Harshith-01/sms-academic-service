@@ -7,6 +7,29 @@ ALGORITHM = "HS256"
 
 security = HTTPBearer(auto_error=True)
 
+ROLE_ALIASES = {
+    "SUPER_ADMIN": "SUPERADMIN",
+}
+
+
+def _normalize_role(role: str | None) -> str:
+    if not role:
+        return ""
+    return ROLE_ALIASES.get(role, role)
+
+
+def _has_required_role(actual_role: str, allowed_roles: list[str]) -> bool:
+    actual = _normalize_role(actual_role)
+    allowed = {_normalize_role(item) for item in allowed_roles}
+
+    if actual in {"SUPERADMIN", "SUPERADMIN1"}:
+        return True
+
+    if "ADMIN" in allowed and actual in {"ADMIN", "SUPERADMIN", "SUPERADMIN1"}:
+        return True
+
+    return actual in allowed
+
 
 def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
     token = credentials.credentials
@@ -33,7 +56,7 @@ def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
 
 def require_role(allowed_roles: list[str]):
     def role_checker(user=Depends(verify_token)):
-        if user["role"] not in allowed_roles:
+        if not _has_required_role(user.get("role", ""), allowed_roles):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied"
