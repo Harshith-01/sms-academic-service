@@ -14,12 +14,16 @@ services:
       AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth-service:8000}
       ASSESSMENT_SERVICE_URL: ${ASSESSMENT_SERVICE_URL:-http://assessment-service:8000}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
-      INTERNAL_SERVICE_NAME: ${INTERNAL_SERVICE_NAME:-academic-service}
+      INTERNAL_SERVICE_NAME: ${INTERNAL_SERVICE_NAME:-sms-service}
       INTERNAL_ALLOWED_SERVICES: ${INTERNAL_ALLOWED_SERVICES}
+      SERVICE_NAME: ${SERVICE_NAME:-sms-service}
     ports:
       - "8003:8000"
     networks:
-      - school-network
+      school-network:
+        aliases:
+          - sms-service
+          - academic-service
 
 networks:
   school-network:

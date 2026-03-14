@@ -468,6 +468,95 @@ http://localhost:8000/docs
 
 ---
 
+# 🆕 Platform Updates (2026)
+
+The service now includes cross-service orchestration and school-governance workflows beyond the original structure/enrollment scope.
+
+## New endpoint groups
+
+### 1) Academic operations and visibility
+
+* `GET /academic/academic-years/{year_id}/current-term`
+* `GET /academic/academic-structure/checkpoint`
+* `GET /academic/admin/dashboard`
+
+The dashboard now aggregates:
+
+* Local academic counts (departments, class-sections, subjects, enrollments)
+* Cross-service counts from Student and Teacher services
+* Progression snapshot (active, graduated, transferred)
+* Governance snapshot (open quality issues, consent records)
+
+### 2) Progression engine
+
+* `POST /academic/progression/transitions/bulk`
+
+Supports action workflows:
+
+* `PROMOTE`
+* `RETAIN`
+* `TRANSFER`
+* `GRADUATE`
+* `ALUMNI_TRANSITION`
+
+Includes capacity checks, nested transaction safety, enrollment sync, and detailed audit logging.
+
+### 3) Unified calendar orchestration
+
+* `GET /academic/calendar/unified`
+
+Returns a single feed of:
+
+* Holidays
+* Exams
+* Timetable changes
+* Optional announcement events (if announcements table exists)
+
+### 4) Scoped assignment visibility
+
+* `GET /academic/teaching-assignments/scoped`
+
+Supports role-aware scoping:
+
+* Teacher self/class-teacher scopes
+* Coordinator department scope
+* Admin full scope
+
+### 5) Privacy and consent
+
+* `POST /academic/privacy/consents`
+* `GET /academic/privacy/consents/{student_id}`
+* `GET /academic/privacy/students/{student_id}/masked`
+
+Adds consent upsert and role-based student data masking for privacy-safe data sharing.
+
+### 6) Data quality workflow
+
+* `GET /academic/data-quality/duplicates/students`
+* `POST /academic/data-quality/issues`
+* `PATCH /academic/data-quality/issues/{issue_id}/resolve`
+
+Adds duplicate detection and issue queue lifecycle management.
+
+### 7) Governance workflow
+
+* `GET /academic/governance/retention-policies`
+* `POST /academic/governance/backup-drills`
+
+Adds data-retention visibility and backup-restore drill records.
+
+## Role model update
+
+Academic endpoints now include additional scoped roles where required (`COORDINATOR`, `PARENT`, `STUDENT`, `NON_TEACHING_STAFF`) in addition to `ADMIN` and `TEACHER`.
+
+## DB migration note
+
+To use privacy/data-quality/governance/alumni endpoints, apply:
+
+* `ops/core_feature_migrations.sql`
+
+---
+
 # 📈 Future Enhancements (Optional)
 
 * Enrollment analytics endpoints

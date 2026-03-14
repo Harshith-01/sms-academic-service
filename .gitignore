@@ -7,9 +7,12 @@ __pycache__/
 venv/
 env/
 .venv/
+ENV/
 
 # Environment variables
 .env
+.env.*
+!.env.example
 
 # IDEs
 .vscode/
@@ -24,6 +27,7 @@ Thumbs.db
 
 # Database
 *.sqlite3
+*.db
 
 # Pytest
 .pytest_cache/
@@ -35,6 +39,7 @@ htmlcov/
 
 # Mypy
 .mypy_cache/
+.ruff_cache/
 
 # Docker
 docker-compose.override.yml
@@ -47,3 +52,6 @@ build/
 # Temporary files
 *.swp
 *.swo
+*.tmp
+
+core_feature_migrations.sql

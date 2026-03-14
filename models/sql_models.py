@@ -1,8 +1,9 @@
 from sqlalchemy import (
     Column, Integer, String, Boolean,
     ForeignKey, TIMESTAMP, Date, Text,
-    UniqueConstraint
+    UniqueConstraint, Numeric
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from core.database import Base
@@ -368,3 +369,85 @@ class Teacher(Base):
     __tablename__ = "teachers"
 
     id = Column(String(20), primary_key=True)
+
+
+# =====================================================
+# STUDENT ACADEMIC INFO
+# =====================================================
+class StudentAcademicInfo(Base):
+    __tablename__ = "student_academic_info"
+
+    id = Column(Integer, primary_key=True)
+    student_id = Column(String(20), nullable=False)
+    program_name = Column(String(150))
+    department = Column(String(150))
+    semester_year = Column(String(50))
+    enrollment_date = Column(Date)
+    previous_college = Column(String(150))
+    previous_marks = Column(String(50))
+    academic_status = Column(String(50))
+    updated_at = Column(TIMESTAMP, server_default=func.now())
+    is_current = Column(Boolean, default=True)
+    class_section_id = Column(Integer, ForeignKey("class_sections.id", ondelete="SET NULL"))
+
+    __table_args__ = (
+        Index("idx_academic_student_id", "student_id"),
+        Index("idx_student_academic_current", "class_section_id", "is_current"),
+        Index(
+            "unique_current_academic",
+            "student_id",
+            unique=True,
+            postgresql_where=sql_text("is_current = true"),
+        ),
+    )
+
+    class_section = relationship("ClassSection")
+
+
+# =====================================================
+# SCHOOL SETTINGS (singleton, id=1)
+# =====================================================
+class SchoolSettings(Base):
+    __tablename__ = "school_settings"
+
+    id = Column(Integer, primary_key=True, default=1)
+    school_name = Column(String(200), nullable=False, default="My School")
+    school_code = Column(String(50))
+    address = Column(Text)
+    phone = Column(String(20))
+    email = Column(String(200))
+    logo_url = Column(Text)
+    timezone = Column(String(60), nullable=False, default="UTC")
+    academic_start_month = Column(Integer, default=9)
+    working_days = Column(JSONB)
+    min_attendance_default = Column(Numeric(5, 2), default=75.0)
+    grading_system_label = Column(String(100))
+    updated_at = Column(TIMESTAMP, server_default=func.now(), onupdate=func.now())
+    updated_by = Column(String(20), ForeignKey("users.id", ondelete="SET NULL"))
+
+
+# =====================================================
+# USERS (reference for FK resolution)
+# =====================================================
+class UserRef(Base):
+    __tablename__ = "users"
+    __table_args__ = {"extend_existing": True}
+
+    id = Column(String(20), primary_key=True)
+
+
+# =====================================================
+# HOLIDAYS
+# =====================================================
+class Holiday(Base):
+    __tablename__ = "holidays"
+
+    id = Column(Integer, primary_key=True)
+    academic_year_id = Column(Integer, ForeignKey("academic_years.id", ondelete="CASCADE"))
+    holiday_date = Column(Date, nullable=False)
+    name = Column(String(150), nullable=False)
+    holiday_type = Column(String(30), nullable=False, default="PUBLIC")
+    created_by = Column(String(20), ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    academic_year = relationship("AcademicYear")

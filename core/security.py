@@ -9,6 +9,7 @@ security = HTTPBearer(auto_error=True)
 
 ROLE_ALIASES = {
     "SUPER_ADMIN": "SUPERADMIN",
+    "ACADEMIC_COORDINATOR": "COORDINATOR",
 }
 
 
@@ -28,6 +29,9 @@ def _has_required_role(actual_role: str, allowed_roles: list[str]) -> bool:
     if "ADMIN" in allowed and actual in {"ADMIN", "SUPERADMIN", "SUPERADMIN1"}:
         return True
 
+    if "COORDINATOR" in allowed and actual in {"COORDINATOR", "ADMIN", "SUPERADMIN", "SUPERADMIN1"}:
+        return True
+
     return actual in allowed
 
 
@@ -45,7 +49,11 @@ def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
                 detail="Invalid token payload"
             )
 
-        return {"user_id": user_id, "role": role}
+        return {
+            "user_id": user_id,
+            "role": role,
+            "claims": payload,
+        }
 
     except JWTError:
         raise HTTPException(

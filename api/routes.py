@@ -1,9 +1,11 @@
 
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import and_
+from sqlalchemy import and_, text
 from core.database import SessionLocal
 from core.database import get_db
 from core.security import require_role
@@ -21,7 +23,8 @@ from models.sql_models import (
     ElectiveGroup,
     ElectiveGroupSubject,
     StudentSubjectEnrollment,
-    AuditLog
+    AuditLog,
+    Holiday,
 )
 
 from schemas.dto import *
@@ -52,6 +55,44 @@ def log_action(db: Session, action: str, entity: str, entity_id: str, user_id: s
             performed_by=user_id
         )
     )
+
+
+def log_action_detailed(
+    db: Session,
+    action: str,
+    entity: str,
+    entity_id: str,
+    user_id: str,
+    reason_code: str | None = None,
+    old_values: dict | None = None,
+    new_values: dict | None = None,
+):
+    """
+    Writes enhanced audit details when columns exist, otherwise falls back to base audit shape.
+    """
+    columns = {c.name for c in AuditLog.__table__.columns}
+    payload = {
+        "action": action,
+        "entity": entity,
+        "entity_id": str(entity_id),
+        "performed_by": user_id,
+    }
+    if "reason_code" in columns:
+        payload["reason_code"] = reason_code
+    if "old_values" in columns:
+        payload["old_values"] = old_values
+    if "new_values" in columns:
+        payload["new_values"] = new_values
+
+    db.add(AuditLog(**payload))
+
+
+def _resolve_teacher_id_for_user(db: Session, user_id: str) -> str | None:
+    row = db.execute(
+        text("SELECT id FROM teachers WHERE user_id = :user_id LIMIT 1"),
+        {"user_id": user_id},
+    ).first()
+    return row[0] if row else None
 
 #=====================================================
 # HELPER - BULK ENROLLMENT
@@ -1316,3 +1357,1032 @@ def auto_enroll_student(
         db.rollback()
         logger.exception("Auto enrollment failed")
         raise HTTPException(500, "Internal server error")
+
+
+# =====================================================
+# STUDENT PROMOTION (bulk, year-end)
+# =====================================================
+
+@router.post("/promotions/bulk")
+def bulk_promote_students(
+    data: BulkPromotionCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN"]))
+):
+    """
+    Promote all active students from a source class-section to a target class-section.
+    Creates a new StudentAcademicInfo record (is_current=True) for the new year.
+    Marks old record as is_current=False.
+    Auto-enrolls students in target section subjects.
+    """
+    from models.sql_models import StudentAcademicInfo
+
+    source_cs = db.get(ClassSection, data.source_class_section_id)
+    if not source_cs:
+        raise HTTPException(404, "Source class section not found")
+
+    target_cs = db.get(ClassSection, data.target_class_section_id)
+    if not target_cs:
+        raise HTTPException(404, "Target class section not found")
+
+    if target_cs.status != "ACTIVE":
+        raise HTTPException(400, "Target class section is not active")
+
+    # Check target capacity
+    target_current_count = (
+        db.query(StudentAcademicInfo)
+        .filter(
+            StudentAcademicInfo.class_section_id == data.target_class_section_id,
+            StudentAcademicInfo.is_current.is_(True),
+        )
+        .count()
+    )
+
+    # Get students in source section with current academic record
+    source_academic_records = (
+        db.query(StudentAcademicInfo)
+        .filter(
+            StudentAcademicInfo.class_section_id == data.source_class_section_id,
+            StudentAcademicInfo.is_current.is_(True),
+        )
+        .all()
+    )
+
+    if not source_academic_records:
+        raise HTTPException(404, "No active students found in source class section")
+
+    if target_cs.capacity and (target_current_count + len(source_academic_records)) > target_cs.capacity:
+        raise HTTPException(400, f"Target capacity ({target_cs.capacity}) would be exceeded")
+
+    # Get target class subjects for enrollment
+    target_subjects = db.query(ClassSubject).filter(
+        ClassSubject.class_id == target_cs.class_id
+    ).all()
+    target_subject_ids = [s.subject_id for s in target_subjects]
+
+    promoted = 0
+    errors = []
+
+    for record in source_academic_records:
+        try:
+            with db.begin_nested():
+                # Mark old record as not current
+                record.is_current = False
+
+                # Create new academic record for target year/section
+                new_record = StudentAcademicInfo(
+                    student_id=record.student_id,
+                    program_name=record.program_name,
+                    department=record.department,
+                    class_section_id=data.target_class_section_id,
+                    semester_year=data.new_semester_year,
+                    enrollment_date=data.promotion_date,
+                    academic_status="Active",
+                    is_current=True,
+                )
+                db.add(new_record)
+
+                # Auto-enroll in new subjects (if not already enrolled)
+                for subj_id in target_subject_ids:
+                    existing_enroll = db.query(StudentSubjectEnrollment).filter(
+                        StudentSubjectEnrollment.student_id == record.student_id,
+                        StudentSubjectEnrollment.subject_id == subj_id,
+                        StudentSubjectEnrollment.academic_year_id == target_cs.academic_year_id,
+                        StudentSubjectEnrollment.class_section_id == data.target_class_section_id,
+                    ).first()
+                    if not existing_enroll:
+                        db.add(StudentSubjectEnrollment(
+                            student_id=record.student_id,
+                            subject_id=subj_id,
+                            academic_year_id=target_cs.academic_year_id,
+                            class_section_id=data.target_class_section_id,
+                        ))
+
+                promoted += 1
+
+        except Exception as e:
+            errors.append(f"Student {record.student_id}: {str(e)}")
+
+    log_action(db, "BULK_PROMOTE", "StudentPromotion", str(data.source_class_section_id), user["user_id"])
+    db.commit()
+
+    return {
+        "promoted_count": promoted,
+        "error_count": len(errors),
+        "errors": errors,
+        "source_class_section_id": data.source_class_section_id,
+        "target_class_section_id": data.target_class_section_id,
+    }
+
+
+# =====================================================
+# ADMIN DASHBOARD SUMMARY
+# =====================================================
+
+@router.get("/admin/dashboard")
+def admin_dashboard(
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN"]))
+):
+    from models.sql_models import (
+        AuditLog, StudentSubjectEnrollment as SSE, StudentAcademicInfo
+    )
+    from sqlalchemy import func as sqlfunc
+
+    current_year = db.query(AcademicYear).filter(AcademicYear.is_current.is_(True)).first()
+    current_term = None
+    if current_year:
+        current_term = db.query(AcademicTerm).filter(
+            AcademicTerm.academic_year_id == current_year.id,
+            AcademicTerm.is_current.is_(True)
+        ).first()
+
+    # Counts from local tables
+    department_count = db.query(Department).filter(Department.status == "ACTIVE").count()
+    active_class_sections = db.query(ClassSection).filter(ClassSection.status == "ACTIVE").count()
+    subject_count = db.query(Subject).filter(Subject.status == "ACTIVE").count()
+    enrollment_count = db.query(SSE).count()
+
+    # Try to get counts from other services (graceful degradation)
+    student_count = _try_get_count(f"{_student_service_url()}/students/count")
+    teacher_count = _try_get_count(f"{_teacher_service_url()}/teachers/count")
+
+    progression_snapshot = {
+        "active_academic_records": db.query(StudentAcademicInfo).filter(StudentAcademicInfo.is_current.is_(True)).count(),
+        "graduated_records": db.query(StudentAcademicInfo).filter(StudentAcademicInfo.academic_status == "Graduated").count(),
+        "transferred_records": db.query(StudentAcademicInfo).filter(StudentAcademicInfo.academic_status == "Transferred").count(),
+    }
+
+    governance_snapshot = {
+        "open_data_quality_issues": None,
+        "consent_records": None,
+    }
+    try:
+        governance_snapshot["open_data_quality_issues"] = db.execute(
+            text("SELECT COUNT(*) FROM data_quality_issues WHERE status = 'OPEN'")
+        ).scalar()
+    except Exception:
+        pass
+    try:
+        governance_snapshot["consent_records"] = db.execute(
+            text("SELECT COUNT(*) FROM parent_consents")
+        ).scalar()
+    except Exception:
+        pass
+
+    return {
+        "academic_year": {
+            "id": current_year.id if current_year else None,
+            "label": current_year.year_label if current_year else None,
+            "is_current": bool(current_year),
+        },
+        "current_term": {
+            "id": current_term.id if current_term else None,
+            "name": current_term.term_name if current_term else None,
+        },
+        "counts": {
+            "departments": department_count,
+            "active_class_sections": active_class_sections,
+            "active_subjects": subject_count,
+            "total_enrollments": enrollment_count,
+            "students": student_count,
+            "teachers": teacher_count,
+        },
+        "progression": progression_snapshot,
+        "governance": governance_snapshot,
+    }
+
+
+def _student_service_url():
+    import os
+    return os.getenv("STUDENT_SERVICE_URL", "").rstrip("/")
+
+
+def _teacher_service_url():
+    import os
+    return os.getenv("TEACHER_SERVICE_URL", "").rstrip("/")
+
+
+def _try_get_count(url: str) -> int | None:
+    import requests as req
+    import os
+    token = os.getenv("INTERNAL_SERVICE_TOKEN", "")
+    name = os.getenv("INTERNAL_SERVICE_NAME", "academic-service")
+    if not url.startswith("http"):
+        return None
+    try:
+        r = req.get(url, headers={"Authorization": f"Bearer {token}", "X-Internal-Service": name}, timeout=2)
+        if r.status_code == 200:
+            data = r.json()
+            if isinstance(data, dict):
+                if "count" in data and isinstance(data.get("count"), int):
+                    return data.get("count")
+                if "total_students" in data and isinstance(data.get("total_students"), int):
+                    return data.get("total_students")
+                if "total_teachers" in data and isinstance(data.get("total_teachers"), int):
+                    return data.get("total_teachers")
+                nested = data.get("data")
+                if isinstance(nested, dict) and isinstance(nested.get("count"), int):
+                    return nested.get("count")
+    except Exception:
+        pass
+    return None
+
+
+# =====================================================
+# SCHOOL SETTINGS
+# =====================================================
+
+@router.get("/school-settings")
+def get_school_settings(
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "TEACHER"]))
+):
+    from models.sql_models import SchoolSettings
+    settings = db.get(SchoolSettings, 1)
+    if not settings:
+        raise HTTPException(404, "School settings not configured")
+    return settings
+
+
+@router.put("/school-settings")
+def update_school_settings(
+    data: SchoolSettingsUpdate,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN"]))
+):
+    from models.sql_models import SchoolSettings
+    settings = db.get(SchoolSettings, 1)
+    if not settings:
+        raise HTTPException(404, "School settings not configured")
+
+    for k, v in data.model_dump(exclude_unset=True).items():
+        setattr(settings, k, v)
+    settings.updated_by = user["user_id"]
+
+    log_action(db, "UPDATE", "SchoolSettings", "1", user["user_id"])
+    db.commit()
+    db.refresh(settings)
+    return settings
+
+
+# =====================================================
+# HOLIDAYS
+# =====================================================
+
+@router.post("/holidays", status_code=201)
+def create_holiday(
+    data: HolidayCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN"]))
+):
+    from models.sql_models import Holiday
+    from sqlalchemy.exc import IntegrityError as IE
+    try:
+        holiday = Holiday(
+            academic_year_id=data.academic_year_id,
+            holiday_date=data.holiday_date,
+            name=data.name,
+            holiday_type=data.holiday_type,
+            created_by=user["user_id"],
+        )
+        db.add(holiday)
+        log_action(db, "CREATE", "Holiday", str(data.holiday_date), user["user_id"])
+        db.commit()
+        db.refresh(holiday)
+        return holiday
+    except IE:
+        db.rollback()
+        raise HTTPException(409, "Holiday already exists for this date in this academic year")
+
+
+@router.get("/holidays")
+def list_holidays(
+    academic_year_id: int | None = None,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "TEACHER", "STUDENT", "NON_TEACHING_STAFF", "PARENT"]))
+):
+    from models.sql_models import Holiday
+    query = db.query(Holiday)
+    if academic_year_id:
+        query = query.filter(Holiday.academic_year_id == academic_year_id)
+    return query.order_by(Holiday.holiday_date).all()
+
+
+@router.delete("/holidays/{holiday_id}")
+def delete_holiday(
+    holiday_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN"]))
+):
+    from models.sql_models import Holiday
+    holiday = db.get(Holiday, holiday_id)
+    if not holiday:
+        raise HTTPException(404, "Holiday not found")
+    db.delete(holiday)
+    log_action(db, "DELETE", "Holiday", holiday_id, user["user_id"])
+    db.commit()
+    return {"message": "Holiday deleted"}
+
+
+# =====================================================
+# PROGRESSION ENGINE (PROMOTE/RETAIN/TRANSFER/GRADUATE/ALUMNI)
+# =====================================================
+
+@router.post("/progression/transitions/bulk")
+def bulk_progression_transition(
+    data: AcademicProgressionBulkCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "COORDINATOR"])),
+):
+    if not data.source_class_section_id and not data.student_ids:
+        raise HTTPException(400, "Provide source_class_section_id or student_ids")
+
+    target_cs = None
+    if data.action in {ProgressionAction.PROMOTE, ProgressionAction.TRANSFER}:
+        if not data.target_class_section_id:
+            raise HTTPException(400, "target_class_section_id is required for promote/transfer")
+        target_cs = db.get(ClassSection, data.target_class_section_id)
+        if not target_cs:
+            raise HTTPException(404, "Target class section not found")
+        if target_cs.status != "ACTIVE":
+            raise HTTPException(400, "Target class section must be ACTIVE")
+
+    current_records_q = db.query(StudentAcademicInfo).filter(StudentAcademicInfo.is_current.is_(True))
+    if data.source_class_section_id:
+        current_records_q = current_records_q.filter(StudentAcademicInfo.class_section_id == data.source_class_section_id)
+    if data.student_ids:
+        current_records_q = current_records_q.filter(StudentAcademicInfo.student_id.in_(sorted(set(data.student_ids))))
+
+    current_records = current_records_q.all()
+    if not current_records:
+        raise HTTPException(404, "No matching active academic records found")
+
+    if target_cs and target_cs.capacity:
+        target_count = (
+            db.query(StudentAcademicInfo)
+            .filter(
+                StudentAcademicInfo.class_section_id == target_cs.id,
+                StudentAcademicInfo.is_current.is_(True),
+            )
+            .count()
+        )
+        if target_count + len(current_records) > target_cs.capacity:
+            raise HTTPException(400, f"Target capacity ({target_cs.capacity}) will be exceeded")
+
+    effective_date = data.effective_date or date.today()
+    success = 0
+    errors: list[str] = []
+
+    for record in current_records:
+        old_snapshot = {
+            "student_id": record.student_id,
+            "class_section_id": record.class_section_id,
+            "semester_year": record.semester_year,
+            "academic_status": record.academic_status,
+            "is_current": record.is_current,
+        }
+        try:
+            with db.begin_nested():
+                if data.action in {ProgressionAction.PROMOTE, ProgressionAction.TRANSFER, ProgressionAction.RETAIN}:
+                    destination_cs = target_cs if target_cs else db.get(ClassSection, record.class_section_id)
+                    if not destination_cs:
+                        raise HTTPException(404, "Destination class section not found")
+
+                    record.is_current = False
+                    if data.action == ProgressionAction.TRANSFER:
+                        record.academic_status = "Transferred"
+                    elif data.action == ProgressionAction.RETAIN:
+                        record.academic_status = "Retained"
+
+                    new_record = StudentAcademicInfo(
+                        student_id=record.student_id,
+                        program_name=record.program_name,
+                        department=record.department,
+                        class_section_id=destination_cs.id,
+                        semester_year=data.new_semester_year or record.semester_year,
+                        enrollment_date=effective_date,
+                        academic_status="Active",
+                        is_current=True,
+                    )
+                    db.add(new_record)
+
+                    target_subjects = db.query(ClassSubject).filter(ClassSubject.class_id == destination_cs.class_id).all()
+                    for subj in target_subjects:
+                        exists = db.query(StudentSubjectEnrollment.id).filter(
+                            StudentSubjectEnrollment.student_id == record.student_id,
+                            StudentSubjectEnrollment.subject_id == subj.subject_id,
+                            StudentSubjectEnrollment.academic_year_id == destination_cs.academic_year_id,
+                            StudentSubjectEnrollment.class_section_id == destination_cs.id,
+                        ).first()
+                        if not exists:
+                            db.add(
+                                StudentSubjectEnrollment(
+                                    student_id=record.student_id,
+                                    subject_id=subj.subject_id,
+                                    academic_year_id=destination_cs.academic_year_id,
+                                    class_section_id=destination_cs.id,
+                                )
+                            )
+
+                elif data.action == ProgressionAction.GRADUATE:
+                    record.is_current = False
+                    record.academic_status = "Graduated"
+
+                elif data.action == ProgressionAction.ALUMNI_TRANSITION:
+                    record.is_current = False
+                    record.academic_status = "Alumni"
+                    db.execute(
+                        text(
+                            """
+                            INSERT INTO alumni_profiles (student_id, transitioned_on, notes, transitioned_by)
+                            VALUES (:student_id, :transitioned_on, :notes, :transitioned_by)
+                            ON CONFLICT (student_id) DO UPDATE
+                            SET transitioned_on = EXCLUDED.transitioned_on,
+                                notes = EXCLUDED.notes,
+                                transitioned_by = EXCLUDED.transitioned_by,
+                                updated_at = NOW()
+                            """
+                        ),
+                        {
+                            "student_id": record.student_id,
+                            "transitioned_on": effective_date,
+                            "notes": data.notes,
+                            "transitioned_by": user["user_id"],
+                        },
+                    )
+
+                log_action_detailed(
+                    db,
+                    action=f"PROGRESSION_{data.action.value}",
+                    entity="StudentAcademicInfo",
+                    entity_id=record.student_id,
+                    user_id=user["user_id"],
+                    reason_code=data.reason_code,
+                    old_values=old_snapshot,
+                    new_values={
+                        "action": data.action.value,
+                        "target_class_section_id": data.target_class_section_id,
+                        "effective_date": str(effective_date),
+                        "new_semester_year": data.new_semester_year,
+                    },
+                )
+
+                success += 1
+
+        except HTTPException as exc:
+            errors.append(f"{record.student_id}: {exc.detail}")
+        except Exception as exc:
+            errors.append(f"{record.student_id}: {str(exc)}")
+
+    db.commit()
+    return {
+        "action": data.action.value,
+        "processed": len(current_records),
+        "success_count": success,
+        "error_count": len(errors),
+        "errors": errors[:200],
+    }
+
+
+# =====================================================
+# UNIFIED CALENDAR (EXAMS + HOLIDAYS + EVENTS + TIMETABLE CHANGES)
+# =====================================================
+
+@router.get("/calendar/unified")
+def unified_calendar_feed(
+    start_date: date,
+    end_date: date,
+    academic_year_id: int | None = None,
+    academic_term_id: int | None = None,
+    class_section_id: int | None = None,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "TEACHER", "STUDENT", "PARENT", "NON_TEACHING_STAFF", "COORDINATOR"])),
+):
+    if end_date < start_date:
+        raise HTTPException(400, "end_date must be after or equal to start_date")
+
+    items: list[dict] = []
+
+    holiday_q = db.query(Holiday).filter(Holiday.holiday_date >= start_date, Holiday.holiday_date <= end_date)
+    if academic_year_id:
+        holiday_q = holiday_q.filter(Holiday.academic_year_id == academic_year_id)
+    for holiday in holiday_q.all():
+        items.append(
+            {
+                "event_type": "HOLIDAY",
+                "event_date": str(holiday.holiday_date),
+                "title": holiday.name,
+                "meta": {
+                    "holiday_type": holiday.holiday_type,
+                    "academic_year_id": holiday.academic_year_id,
+                },
+            }
+        )
+
+    exam_sql = """
+        SELECT id, exam_name, exam_type, start_date, end_date, academic_year_id, academic_term_id, class_section_id, status
+        FROM assessment_exams
+        WHERE start_date <= :end_date
+          AND end_date >= :start_date
+          AND (:academic_year_id IS NULL OR academic_year_id = :academic_year_id)
+          AND (:academic_term_id IS NULL OR academic_term_id = :academic_term_id)
+          AND (:class_section_id IS NULL OR class_section_id = :class_section_id)
+    """
+    exam_rows = db.execute(
+        text(exam_sql),
+        {
+            "start_date": start_date,
+            "end_date": end_date,
+            "academic_year_id": academic_year_id,
+            "academic_term_id": academic_term_id,
+            "class_section_id": class_section_id,
+        },
+    ).mappings().all()
+    for exam in exam_rows:
+        items.append(
+            {
+                "event_type": "EXAM",
+                "event_date": str(exam["start_date"]),
+                "title": exam["exam_name"],
+                "meta": {
+                    "exam_id": exam["id"],
+                    "exam_type": exam["exam_type"],
+                    "status": exam["status"],
+                    "academic_term_id": exam["academic_term_id"],
+                    "class_section_id": exam["class_section_id"],
+                    "end_date": str(exam["end_date"]),
+                },
+            }
+        )
+
+    timetable_change_rows = db.execute(
+        text(
+            """
+            SELECT id, action, entity, entity_id, performed_by, created_at
+            FROM audit_logs
+            WHERE entity IN ('TimetableEntry', 'TimetablePeriod', 'ClassSection')
+              AND created_at::date BETWEEN :start_date AND :end_date
+            ORDER BY created_at DESC
+            LIMIT 500
+            """
+        ),
+        {"start_date": start_date, "end_date": end_date},
+    ).mappings().all()
+    for row in timetable_change_rows:
+        items.append(
+            {
+                "event_type": "TIMETABLE_CHANGE",
+                "event_date": str(row["created_at"].date()) if row["created_at"] else None,
+                "title": f"{row['action']} {row['entity']}",
+                "meta": {
+                    "audit_id": row["id"],
+                    "entity_id": row["entity_id"],
+                    "performed_by": row["performed_by"],
+                },
+            }
+        )
+
+    try:
+        announcement_rows = db.execute(
+            text(
+                """
+                SELECT id, title, announcement_date
+                FROM announcements
+                WHERE announcement_date BETWEEN :start_date AND :end_date
+                ORDER BY announcement_date ASC
+                """
+            ),
+            {"start_date": start_date, "end_date": end_date},
+        ).mappings().all()
+    except Exception:
+        announcement_rows = []
+    for row in announcement_rows:
+        items.append(
+            {
+                "event_type": "EVENT",
+                "event_date": str(row["announcement_date"]),
+                "title": row["title"],
+                "meta": {"announcement_id": row["id"]},
+            }
+        )
+
+    items = sorted(items, key=lambda item: (item.get("event_date") or "", item.get("event_type") or ""))
+    return {
+        "from": str(start_date),
+        "to": str(end_date),
+        "count": len(items),
+        "items": items,
+    }
+
+
+# =====================================================
+# FINE-GRAINED SCOPING FOR TEACHING ASSIGNMENTS
+# =====================================================
+
+@router.get("/teaching-assignments/scoped")
+def list_teaching_assignments_scoped(
+    academic_year_id: int | None = None,
+    class_section_id: int | None = None,
+    department_id: int | None = None,
+    scope: str = Query("all", pattern="^(all|class_teacher|subject_teacher)$"),
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "TEACHER", "COORDINATOR"])),
+):
+    role = user.get("role", "")
+    claims = user.get("claims") or {}
+    query = (
+        db.query(
+            TeachingAssignment.id,
+            TeachingAssignment.teacher_id,
+            TeachingAssignment.class_section_id,
+            TeachingAssignment.subject_id,
+            TeachingAssignment.academic_year_id,
+            ClassSection.class_teacher_id,
+            Class.class_id,
+            Class.department_id,
+            Subject.subject_name,
+            Subject.subject_code,
+        )
+        .join(ClassSection, ClassSection.id == TeachingAssignment.class_section_id)
+        .join(Class, Class.class_id == ClassSection.class_id)
+        .join(Subject, Subject.id == TeachingAssignment.subject_id)
+    )
+
+    if academic_year_id:
+        query = query.filter(TeachingAssignment.academic_year_id == academic_year_id)
+    if class_section_id:
+        query = query.filter(TeachingAssignment.class_section_id == class_section_id)
+
+    if role == "TEACHER":
+        teacher_id = _resolve_teacher_id_for_user(db, user["user_id"])
+        if not teacher_id:
+            raise HTTPException(403, "Teacher profile not found")
+        if scope == "class_teacher":
+            query = query.filter(ClassSection.class_teacher_id == teacher_id)
+        elif scope == "subject_teacher":
+            query = query.filter(TeachingAssignment.teacher_id == teacher_id)
+        else:
+            query = query.filter(
+                (TeachingAssignment.teacher_id == teacher_id)
+                | (ClassSection.class_teacher_id == teacher_id)
+            )
+    elif role == "COORDINATOR":
+        scoped_department_id = claims.get("department_id") or department_id
+        if not scoped_department_id:
+            raise HTTPException(400, "COORDINATOR requires department_id claim or query parameter")
+        query = query.filter(Class.department_id == int(scoped_department_id))
+    elif department_id:
+        query = query.filter(Class.department_id == department_id)
+
+    rows = query.order_by(TeachingAssignment.id.desc()).all()
+    return {
+        "count": len(rows),
+        "items": [
+            {
+                "id": row.id,
+                "teacher_id": row.teacher_id,
+                "class_section_id": row.class_section_id,
+                "subject_id": row.subject_id,
+                "academic_year_id": row.academic_year_id,
+                "subject_name": row.subject_name,
+                "subject_code": row.subject_code,
+                "department_id": row.department_id,
+                "class_teacher_id": row.class_teacher_id,
+            }
+            for row in rows
+        ],
+    }
+
+
+# =====================================================
+# CONSENT / PRIVACY
+# =====================================================
+
+@router.post("/privacy/consents")
+def upsert_parent_consent(
+    data: ParentConsentUpsert,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "COORDINATOR"])),
+):
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO parent_consents (
+                    student_id, consent_type, granted, legal_basis, granted_by, expiry_date, notes
+                ) VALUES (
+                    :student_id, :consent_type, :granted, :legal_basis, :granted_by, :expiry_date, :notes
+                )
+                ON CONFLICT (student_id, consent_type)
+                DO UPDATE SET
+                    granted = EXCLUDED.granted,
+                    legal_basis = EXCLUDED.legal_basis,
+                    granted_by = EXCLUDED.granted_by,
+                    expiry_date = EXCLUDED.expiry_date,
+                    notes = EXCLUDED.notes,
+                    updated_at = NOW()
+                """
+            ),
+            {
+                "student_id": data.student_id,
+                "consent_type": data.consent_type,
+                "granted": data.granted,
+                "legal_basis": data.legal_basis,
+                "granted_by": user["user_id"],
+                "expiry_date": data.expiry_date,
+                "notes": data.notes,
+            },
+        )
+        log_action_detailed(
+            db,
+            action="UPSERT_CONSENT",
+            entity="ParentConsent",
+            entity_id=f"{data.student_id}:{data.consent_type}",
+            user_id=user["user_id"],
+            new_values=data.model_dump(),
+        )
+        db.commit()
+        return {"message": "Consent upserted"}
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(503, f"Consent table unavailable or write failed: {exc}")
+
+
+@router.get("/privacy/consents/{student_id}")
+def list_parent_consents(
+    student_id: str,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "COORDINATOR", "PARENT", "TEACHER"])),
+):
+    try:
+        rows = db.execute(
+            text(
+                """
+                SELECT student_id, consent_type, granted, legal_basis, granted_by, granted_at, expiry_date, notes, updated_at
+                FROM parent_consents
+                WHERE student_id = :student_id
+                ORDER BY consent_type
+                """
+            ),
+            {"student_id": student_id},
+        ).mappings().all()
+    except Exception as exc:
+        raise HTTPException(503, f"Consent table unavailable: {exc}")
+    return {"student_id": student_id, "count": len(rows), "items": [dict(r) for r in rows]}
+
+
+@router.get("/privacy/students/{student_id}/masked")
+def get_masked_student_view(
+    student_id: str,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "TEACHER", "PARENT", "COORDINATOR"])),
+):
+    role = user.get("role", "")
+
+    base = db.execute(
+        text(
+            """
+            SELECT s.id AS student_id, s.full_name, s.admission_number,
+                   ci.email, ci.contact_number, ci.current_address
+            FROM students s
+            LEFT JOIN student_contact_info ci ON ci.student_id = s.id
+            WHERE s.id = :student_id
+            """
+        ),
+        {"student_id": student_id},
+    ).mappings().first()
+
+    if not base:
+        raise HTTPException(404, "Student not found")
+
+    data = dict(base)
+    if role in {"ADMIN", "SUPERADMIN", "SUPERADMIN1", "COORDINATOR"}:
+        return data
+
+    if role == "TEACHER":
+        data["email"] = None
+        data["contact_number"] = None
+        data["current_address"] = None
+        return data
+
+    if role == "PARENT":
+        parent_id_row = db.execute(
+            text("SELECT id FROM parents WHERE user_id = :user_id LIMIT 1"),
+            {"user_id": user["user_id"]},
+        ).first()
+        if not parent_id_row:
+            raise HTTPException(403, "Parent profile not found")
+
+        relation = db.execute(
+            text(
+                """
+                SELECT can_view_academics
+                FROM student_parent_relationship
+                WHERE student_id = :student_id AND parent_id = :parent_id
+                """
+            ),
+            {"student_id": student_id, "parent_id": parent_id_row[0]},
+        ).first()
+        if not relation:
+            raise HTTPException(403, "Parent is not linked to this student")
+
+        can_view_academics = bool(relation[0])
+        if not can_view_academics:
+            data["admission_number"] = None
+        data["email"] = None
+        data["contact_number"] = None
+        data["current_address"] = None
+        return data
+
+    return {
+        "student_id": data["student_id"],
+        "full_name": data["full_name"],
+    }
+
+
+# =====================================================
+# DATA QUALITY WORKFLOWS
+# =====================================================
+
+@router.get("/data-quality/duplicates/students")
+def list_student_duplicates(
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "COORDINATOR"])),
+):
+    dup_adm = db.execute(
+        text(
+            """
+            SELECT admission_number, ARRAY_AGG(id ORDER BY id) AS student_ids, COUNT(*) AS c
+            FROM students
+            WHERE admission_number IS NOT NULL AND admission_number <> ''
+            GROUP BY admission_number
+            HAVING COUNT(*) > 1
+            """
+        )
+    ).mappings().all()
+
+    dup_contact = db.execute(
+        text(
+            """
+            SELECT ci.contact_number, ARRAY_AGG(s.id ORDER BY s.id) AS student_ids, COUNT(*) AS c
+            FROM student_contact_info ci
+            JOIN students s ON s.id = ci.student_id
+            WHERE ci.contact_number IS NOT NULL AND ci.contact_number <> ''
+            GROUP BY ci.contact_number
+            HAVING COUNT(*) > 1
+            """
+        )
+    ).mappings().all()
+
+    return {
+        "duplicate_admission_numbers": [dict(row) for row in dup_adm],
+        "duplicate_contact_numbers": [dict(row) for row in dup_contact],
+    }
+
+
+@router.post("/data-quality/issues", status_code=201)
+def create_data_quality_issue(
+    data: DataQualityIssueCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "COORDINATOR"])),
+):
+    try:
+        row = db.execute(
+            text(
+                """
+                INSERT INTO data_quality_issues (
+                    issue_type, entity_name, entity_key, severity, details, status, raised_by
+                ) VALUES (
+                    :issue_type, :entity_name, :entity_key, :severity, :details, 'OPEN', :raised_by
+                )
+                RETURNING id
+                """
+            ),
+            {
+                "issue_type": data.issue_type,
+                "entity_name": data.entity_name,
+                "entity_key": data.entity_key,
+                "severity": data.severity,
+                "details": data.details,
+                "raised_by": user["user_id"],
+            },
+        ).first()
+        log_action_detailed(
+            db,
+            action="DATA_QUALITY_ISSUE_CREATE",
+            entity="DataQualityIssue",
+            entity_id=str(row[0]),
+            user_id=user["user_id"],
+            new_values=data.model_dump(),
+        )
+        db.commit()
+        return {"issue_id": row[0], "message": "Data quality issue created"}
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(503, f"Data quality table unavailable or write failed: {exc}")
+
+
+@router.patch("/data-quality/issues/{issue_id}/resolve")
+def resolve_data_quality_issue(
+    issue_id: int,
+    payload: DataQualityResolvePayload,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "COORDINATOR"])),
+):
+    result = db.execute(
+        text(
+            """
+            UPDATE data_quality_issues
+            SET status = 'RESOLVED',
+                resolved_at = NOW(),
+                resolved_by = :resolved_by,
+                resolution_note = :resolution_note
+            WHERE id = :issue_id
+            """
+        ),
+        {
+            "issue_id": issue_id,
+            "resolved_by": user["user_id"],
+            "resolution_note": payload.resolution_note,
+        },
+    )
+    if result.rowcount == 0:
+        db.rollback()
+        raise HTTPException(404, "Data quality issue not found")
+
+    log_action_detailed(
+        db,
+        action="DATA_QUALITY_ISSUE_RESOLVE",
+        entity="DataQualityIssue",
+        entity_id=str(issue_id),
+        user_id=user["user_id"],
+        new_values={"resolution_note": payload.resolution_note},
+    )
+    db.commit()
+    return {"message": "Data quality issue resolved"}
+
+
+# =====================================================
+# GOVERNANCE: RETENTION + BACKUP DRILLS
+# =====================================================
+
+@router.get("/governance/retention-policies")
+def list_retention_policies(
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "COORDINATOR"])),
+):
+    try:
+        rows = db.execute(
+            text(
+                """
+                SELECT id, data_domain, retention_days, legal_basis, active
+                FROM data_retention_policies
+                ORDER BY data_domain
+                """
+            )
+        ).mappings().all()
+    except Exception as exc:
+        raise HTTPException(503, f"Retention policy table unavailable: {exc}")
+    return {"count": len(rows), "items": [dict(r) for r in rows]}
+
+
+@router.post("/governance/backup-drills", status_code=201)
+def record_backup_drill(
+    drill_date: date,
+    restore_tested: bool,
+    outcome: str,
+    notes: str | None = None,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN"])),
+):
+    try:
+        row = db.execute(
+            text(
+                """
+                INSERT INTO backup_restore_drills (drill_date, restore_tested, outcome, notes, performed_by)
+                VALUES (:drill_date, :restore_tested, :outcome, :notes, :performed_by)
+                RETURNING id
+                """
+            ),
+            {
+                "drill_date": drill_date,
+                "restore_tested": restore_tested,
+                "outcome": outcome,
+                "notes": notes,
+                "performed_by": user["user_id"],
+            },
+        ).first()
+    except Exception as exc:
+        raise HTTPException(503, f"Backup drill table unavailable: {exc}")
+
+    log_action_detailed(
+        db,
+        action="BACKUP_DRILL_RECORD",
+        entity="BackupRestoreDrill",
+        entity_id=str(row[0]),
+        user_id=user["user_id"],
+        new_values={"drill_date": str(drill_date), "outcome": outcome, "restore_tested": restore_tested},
+    )
+    db.commit()
+    return {"drill_id": row[0], "message": "Backup drill recorded"}

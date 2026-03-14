@@ -284,3 +284,100 @@ class AcademicStructureCheckpointOut(BaseModel):
     term_count: int
     current_term: Optional[AcademicTermOut] = None
     module_flags: dict[str, bool]
+
+
+# =====================================================
+# STUDENT PROMOTION (bulk)
+# =====================================================
+class BulkPromotionCreate(StrictBase):
+    source_class_section_id: int
+    target_class_section_id: int
+    new_semester_year: Optional[str] = Field(None, max_length=50)
+    promotion_date: Optional[date] = None
+
+
+# =====================================================
+# SCHOOL SETTINGS
+# =====================================================
+class SchoolSettingsUpdate(StrictBase):
+    school_name: Optional[str] = Field(None, max_length=200)
+    school_code: Optional[str] = Field(None, max_length=50)
+    address: Optional[str] = None
+    phone: Optional[str] = Field(None, max_length=20)
+    email: Optional[str] = Field(None, max_length=200)
+    logo_url: Optional[str] = None
+    timezone: Optional[str] = Field(None, max_length=60)
+    academic_start_month: Optional[int] = Field(None, ge=1, le=12)
+    working_days: Optional[list[str]] = None
+    min_attendance_default: Optional[float] = Field(None, ge=0.0, le=100.0)
+    grading_system_label: Optional[str] = None
+
+
+# =====================================================
+# HOLIDAYS
+# =====================================================
+class HolidayCreate(StrictBase):
+    academic_year_id: Optional[int] = None
+    holiday_date: date
+    name: str = Field(..., max_length=150)
+    holiday_type: str = Field(default="PUBLIC", max_length=30)
+
+
+# =====================================================
+# PROGRESSION ENGINE
+# =====================================================
+class ProgressionAction(str, Enum):
+    PROMOTE = "PROMOTE"
+    RETAIN = "RETAIN"
+    TRANSFER = "TRANSFER"
+    GRADUATE = "GRADUATE"
+    ALUMNI_TRANSITION = "ALUMNI_TRANSITION"
+
+
+class AcademicProgressionBulkCreate(StrictBase):
+    action: ProgressionAction
+    source_class_section_id: Optional[int] = None
+    target_class_section_id: Optional[int] = None
+    student_ids: Optional[list[str]] = None
+    new_semester_year: Optional[str] = Field(None, max_length=50)
+    effective_date: Optional[date] = None
+    reason_code: Optional[str] = Field(None, max_length=80)
+    notes: Optional[str] = Field(None, max_length=1000)
+
+
+# =====================================================
+# UNIFIED CALENDAR
+# =====================================================
+class UnifiedCalendarQuery(StrictBase):
+    start_date: date
+    end_date: date
+    academic_year_id: Optional[int] = None
+    academic_term_id: Optional[int] = None
+    class_section_id: Optional[int] = None
+
+
+# =====================================================
+# CONSENT / PRIVACY
+# =====================================================
+class ParentConsentUpsert(StrictBase):
+    student_id: str = Field(..., min_length=2, max_length=20)
+    consent_type: str = Field(..., min_length=2, max_length=60)
+    granted: bool
+    legal_basis: Optional[str] = Field(None, max_length=60)
+    expiry_date: Optional[date] = None
+    notes: Optional[str] = Field(None, max_length=500)
+
+
+# =====================================================
+# DATA QUALITY
+# =====================================================
+class DataQualityIssueCreate(StrictBase):
+    issue_type: str = Field(..., min_length=2, max_length=60)
+    entity_name: str = Field(..., min_length=2, max_length=80)
+    entity_key: str = Field(..., min_length=1, max_length=200)
+    severity: str = Field(default="MEDIUM", max_length=20)
+    details: Optional[str] = Field(None, max_length=2000)
+
+
+class DataQualityResolvePayload(StrictBase):
+    resolution_note: Optional[str] = Field(None, max_length=1000)
