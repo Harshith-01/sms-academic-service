@@ -479,6 +479,10 @@ The service now includes cross-service orchestration and school-governance workf
 * `GET /academic/academic-years/{year_id}/current-term`
 * `GET /academic/academic-structure/checkpoint`
 * `GET /academic/admin/dashboard`
+* `GET /academic/admin/dashboard/finance`
+* `GET /academic/admin/dashboard/attendance`
+* `GET /academic/admin/dashboard/assessment`
+* `GET /academic/admin/reports/custom`
 
 The dashboard now aggregates:
 
@@ -486,6 +490,16 @@ The dashboard now aggregates:
 * Cross-service counts from Student and Teacher services
 * Progression snapshot (active, graduated, transferred)
 * Governance snapshot (open quality issues, consent records)
+* Finance metrics (fee due/paid/balance + status rollups)
+* Attendance metrics (school and class-level attendance trends)
+* Assessment metrics (exam/report-card publication and performance rollups)
+
+Custom reporting now supports filtered, export-ready admin slices across:
+
+* Academic entities
+* Attendance coverage
+* Assessment outputs
+* Finance summary views
 
 ### 2) Progression engine
 

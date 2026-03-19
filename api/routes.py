@@ -23,6 +23,7 @@ from models.sql_models import (
     ElectiveGroup,
     ElectiveGroupSubject,
     StudentSubjectEnrollment,
+    StudentAcademicInfo,
     AuditLog,
     Holiday,
 )
