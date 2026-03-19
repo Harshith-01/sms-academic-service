@@ -151,6 +151,7 @@ def bulk_auto_enroll_students(
 
     except Exception:
         db.rollback()
+        logger.exception("bulk_auto_enroll_students_failed class_section_id=%s subject_id=%s", class_section_id, subject_id)
     finally:
         db.close()
 
@@ -1553,6 +1554,252 @@ def admin_dashboard(
     }
 
 
+@router.get("/admin/dashboard/finance")
+def admin_dashboard_finance(
+    academic_year_id: int | None = None,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "SUPERADMIN"]))
+):
+    where_clause = ""
+    params: dict = {}
+    if academic_year_id is not None:
+        where_clause = "WHERE academic_year_id = :academic_year_id"
+        params["academic_year_id"] = academic_year_id
+
+    totals = db.execute(
+        text(
+            f"""
+            SELECT
+                COALESCE(SUM(total_amount), 0) AS total_due,
+                COALESCE(SUM(amount_paid), 0) AS total_paid,
+                COALESCE(SUM(balance_amount), 0) AS total_balance,
+                COUNT(*) AS term_count
+            FROM student_fee_terms
+            {where_clause}
+            """
+        ),
+        params,
+    ).mappings().first()
+
+    status_rows = db.execute(
+        text(
+            f"""
+            SELECT status, COUNT(*) AS count
+            FROM student_fee_terms
+            {where_clause}
+            GROUP BY status
+            ORDER BY status
+            """
+        ),
+        params,
+    ).mappings().all()
+
+    payment_rows = db.execute(
+        text(
+            """
+            SELECT COALESCE(SUM(fp.payment_amount), 0) AS total_payments, COUNT(fp.id) AS payment_count
+            FROM fee_payments fp
+            JOIN student_fee_terms sft ON sft.id = fp.term_id
+            """
+            + ("WHERE sft.academic_year_id = :academic_year_id" if academic_year_id is not None else "")
+        ),
+        params,
+    ).mappings().first()
+
+    return {
+        "academic_year_id": academic_year_id,
+        "totals": {
+            "total_due": str(totals["total_due"]),
+            "total_paid": str(totals["total_paid"]),
+            "total_balance": str(totals["total_balance"]),
+            "term_count": int(totals["term_count"]),
+            "payment_count": int(payment_rows["payment_count"]),
+            "payment_amount": str(payment_rows["total_payments"]),
+        },
+        "status_breakdown": [{"status": row["status"], "count": int(row["count"])} for row in status_rows],
+    }
+
+
+@router.get("/admin/dashboard/attendance")
+def admin_dashboard_attendance(
+    academic_term_id: int | None = None,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "SUPERADMIN"]))
+):
+    params: dict = {}
+    where_clause = ""
+    if academic_term_id is not None:
+        where_clause = "WHERE s.academic_term_id = :academic_term_id"
+        params["academic_term_id"] = academic_term_id
+
+    attendance_totals = db.execute(
+        text(
+            f"""
+            SELECT
+                COUNT(DISTINCT s.id) AS session_count,
+                COUNT(a.id) AS total_absence_records
+            FROM attendance_sessions s
+            LEFT JOIN attendance_absences a ON a.session_id = s.id
+            {where_clause}
+            """
+        ),
+        params,
+    ).mappings().first()
+
+    teacher_totals = db.execute(
+        text(
+            """
+            SELECT
+                COUNT(*) AS teacher_records,
+                COALESCE(SUM(CASE WHEN status IN ('PRESENT','LATE') THEN 1 ELSE 0 END), 0) AS teacher_present,
+                COALESCE(SUM(CASE WHEN status = 'ABSENT' THEN 1 ELSE 0 END), 0) AS teacher_absent
+            FROM teacher_attendance
+            """
+        )
+    ).mappings().first()
+
+    student_attendance_percent = None
+    if attendance_totals["session_count"]:
+        # Approximation: each absence row is one missed slot.
+        student_attendance_percent = round(
+            max(
+                0.0,
+                100.0 - (float(attendance_totals["total_absence_records"]) / float(attendance_totals["session_count"]) * 100.0),
+            ),
+            2,
+        )
+
+    teacher_attendance_percent = None
+    teacher_base = float(teacher_totals["teacher_records"] or 0)
+    if teacher_base > 0:
+        teacher_attendance_percent = round((float(teacher_totals["teacher_present"]) / teacher_base) * 100.0, 2)
+
+    return {
+        "academic_term_id": academic_term_id,
+        "student": {
+            "session_count": int(attendance_totals["session_count"] or 0),
+            "absence_records": int(attendance_totals["total_absence_records"] or 0),
+            "attendance_percent_estimate": student_attendance_percent,
+        },
+        "teacher": {
+            "records": int(teacher_totals["teacher_records"] or 0),
+            "present_records": int(teacher_totals["teacher_present"] or 0),
+            "absent_records": int(teacher_totals["teacher_absent"] or 0),
+            "attendance_percent": teacher_attendance_percent,
+        },
+    }
+
+
+@router.get("/admin/dashboard/assessment")
+def admin_dashboard_assessment(
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "SUPERADMIN"]))
+):
+    payload = {
+        "exam_count": None,
+        "assignment_count": None,
+        "report_card_count": None,
+    }
+    try:
+        payload["exam_count"] = int(db.execute(text("SELECT COUNT(*) FROM exams")).scalar() or 0)
+    except Exception:
+        payload["exam_count"] = None
+    try:
+        payload["assignment_count"] = int(db.execute(text("SELECT COUNT(*) FROM assignments")).scalar() or 0)
+    except Exception:
+        payload["assignment_count"] = None
+    try:
+        payload["report_card_count"] = int(db.execute(text("SELECT COUNT(*) FROM report_cards")).scalar() or 0)
+    except Exception:
+        payload["report_card_count"] = None
+    return payload
+
+
+@router.get("/admin/reports/custom")
+def custom_admin_report(
+    metric: str = Query(..., description="One of: fees, attendance_student, attendance_teacher, admissions"),
+    start_date: date | None = None,
+    end_date: date | None = None,
+    db: Session = Depends(get_db),
+    user=Depends(require_role(["ADMIN", "SUPERADMIN"]))
+):
+    metric_value = metric.strip().lower()
+    if metric_value not in {"fees", "attendance_student", "attendance_teacher", "admissions"}:
+        raise HTTPException(400, "Unsupported metric")
+
+    if start_date and end_date and end_date < start_date:
+        raise HTTPException(400, "end_date cannot be before start_date")
+
+    if metric_value == "fees":
+        query = "SELECT status, COUNT(*) AS count, COALESCE(SUM(balance_amount), 0) AS total_balance FROM student_fee_terms GROUP BY status ORDER BY status"
+        rows = db.execute(text(query)).mappings().all()
+        return {"metric": metric_value, "rows": [{"status": r["status"], "count": int(r["count"]), "total_balance": str(r["total_balance"])} for r in rows]}
+
+    if metric_value == "attendance_student":
+        where = []
+        params: dict = {}
+        if start_date:
+            where.append("s.attendance_date >= :start_date")
+            params["start_date"] = start_date
+        if end_date:
+            where.append("s.attendance_date <= :end_date")
+            params["end_date"] = end_date
+        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        rows = db.execute(
+            text(
+                f"""
+                SELECT s.class_section_id, COUNT(DISTINCT s.id) AS sessions, COUNT(a.id) AS absences
+                FROM attendance_sessions s
+                LEFT JOIN attendance_absences a ON a.session_id = s.id
+                {where_sql}
+                GROUP BY s.class_section_id
+                ORDER BY s.class_section_id
+                """
+            ),
+            params,
+        ).mappings().all()
+        return {"metric": metric_value, "rows": [dict(row) for row in rows]}
+
+    if metric_value == "attendance_teacher":
+        where = []
+        params: dict = {}
+        if start_date:
+            where.append("attendance_date >= :start_date")
+            params["start_date"] = start_date
+        if end_date:
+            where.append("attendance_date <= :end_date")
+            params["end_date"] = end_date
+        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        rows = db.execute(
+            text(
+                f"""
+                SELECT teacher_id,
+                       COUNT(*) AS total_days,
+                       SUM(CASE WHEN status IN ('PRESENT','LATE') THEN 1 ELSE 0 END) AS present_days,
+                       SUM(CASE WHEN status = 'ABSENT' THEN 1 ELSE 0 END) AS absent_days
+                FROM teacher_attendance
+                {where_sql}
+                GROUP BY teacher_id
+                ORDER BY teacher_id
+                """
+            ),
+            params,
+        ).mappings().all()
+        return {"metric": metric_value, "rows": [dict(row) for row in rows]}
+
+    rows = db.execute(
+        text(
+            """
+            SELECT fees_payment_status, COUNT(*) AS count
+            FROM student_admissions
+            GROUP BY fees_payment_status
+            ORDER BY fees_payment_status
+            """
+        )
+    ).mappings().all()
+    return {"metric": metric_value, "rows": [dict(row) for row in rows]}
+
+
 def _student_service_url():
     import os
     return os.getenv("STUDENT_SERVICE_URL", "").rstrip("/")
@@ -2157,7 +2404,7 @@ def get_masked_student_view(
         raise HTTPException(404, "Student not found")
 
     data = dict(base)
-    if role in {"ADMIN", "SUPERADMIN", "SUPERADMIN1", "COORDINATOR"}:
+    if role in {"ADMIN", "SUPERADMIN", "COORDINATOR"}:
         return data
 
     if role == "TEACHER":
