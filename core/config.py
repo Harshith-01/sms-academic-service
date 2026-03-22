@@ -11,6 +11,9 @@ def get_env(name: str, required: bool = True, default=None):
 
 
 DATABASE_URL = get_env("DATABASE_URL")
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
 SECRET_KEY = get_env("SECRET_KEY")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(get_env("ACCESS_TOKEN_EXPIRE_MINUTES", required=False, default=60))
 
