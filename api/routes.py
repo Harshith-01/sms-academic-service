@@ -5,6 +5,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
+from core.db_errors import db_integrity_http_exception
 from sqlalchemy import and_, text
 from core.database import SessionLocal
 from core.database import get_db
@@ -185,9 +186,9 @@ def create_academic_year(
 
         return year
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Academic year already exists")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Academic year already exists")
 
 
 @router.patch("/academic-years/{year_id}")
@@ -212,9 +213,9 @@ def update_academic_year(
 
         return {"message": "Academic year updated"}
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Duplicate academic year")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Duplicate academic year")
 
 
 @router.delete("/academic-years/{year_id}")
@@ -268,9 +269,9 @@ def create_academic_term(
         db.refresh(term)
         return term
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Academic term already exists")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Academic term already exists")
 
 
 @router.patch("/academic-terms/{term_id}")
@@ -306,9 +307,9 @@ def update_academic_term(
         db.commit()
         return {"message": "Academic term updated"}
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Duplicate term number for this academic year")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Duplicate term number for this academic year")
 
 
 @router.delete("/academic-terms/{term_id}")
@@ -464,9 +465,9 @@ def create_department(
 
         return dept
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Department already exists")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Department already exists")
 
 
 @router.patch("/departments/{dept_id}")
@@ -489,9 +490,9 @@ def update_department(
 
         return {"message": "Department updated"}
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Duplicate department")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Duplicate department")
 
 
 @router.delete("/departments/{dept_id}")
@@ -538,9 +539,9 @@ def create_class(
 
         return cls
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Class already exists")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Class already exists")
 
 
 @router.patch("/classes/{class_id}")
@@ -563,9 +564,9 @@ def update_class(
 
         return {"message": "Class updated"}
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Duplicate class")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Duplicate class")
 
 
 @router.delete("/classes/{class_id}")
@@ -604,9 +605,9 @@ def create_section(
 
         return section
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Section already exists")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Section already exists")
 
 
 @router.patch("/sections/{section_id}")
@@ -629,9 +630,9 @@ def update_section(
 
         return {"message": "Section updated"}
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Duplicate section name")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Duplicate section name")
 
 
 @router.delete("/sections/{section_id}")
@@ -686,9 +687,9 @@ def create_class_section(
 
         return cs
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Class-section already exists for this year")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Class-section already exists for this year")
 
 
 @router.patch("/class-sections/{cs_id}")
@@ -711,9 +712,9 @@ def update_class_section(
 
         return {"message": "Class section updated"}
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Update failed")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Update failed")
 
 
 # =====================================================
@@ -739,9 +740,9 @@ def create_subject(
 
         return subject
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Subject code already exists")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Subject code already exists")
 
 
 @router.patch("/subjects/{subject_id}")
@@ -764,9 +765,9 @@ def update_subject(
 
         return {"message": "Subject updated"}
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Duplicate subject code")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Duplicate subject code")
 
 
 @router.delete("/subjects/{subject_id}")
@@ -843,9 +844,9 @@ def create_teaching_assignment(
 
         return assignment
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Duplicate teaching assignment")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Duplicate teaching assignment")
 
 @router.delete("/teaching-assignments/{assignment_id}")
 def delete_teaching_assignment(
@@ -916,9 +917,9 @@ def enroll_student_subject(
 
         return {"message": "Enrollment successful"}
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Already enrolled for this year")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Already enrolled for this year")
     
 
 # =====================================================
@@ -1186,9 +1187,9 @@ def assign_subject_to_class(
 
         return {"message": "Subject assigned and enrollment scheduled"}
 
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Subject already assigned to class")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Subject already assigned to class")
 
     except HTTPException:
         db.rollback()
@@ -1885,7 +1886,6 @@ def create_holiday(
     user=Depends(require_role(["ADMIN"]))
 ):
     from models.sql_models import Holiday
-    from sqlalchemy.exc import IntegrityError as IE
     try:
         holiday = Holiday(
             academic_year_id=data.academic_year_id,
@@ -1899,9 +1899,9 @@ def create_holiday(
         db.commit()
         db.refresh(holiday)
         return holiday
-    except IE:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(409, "Holiday already exists for this date in this academic year")
+        raise db_integrity_http_exception(exc, fallback_status=409, fallback_detail="Holiday already exists for this date in this academic year")
 
 
 @router.get("/holidays")

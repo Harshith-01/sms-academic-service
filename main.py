@@ -4,10 +4,12 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.errors import RateLimitExceeded
 from starlette.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 
 from core.config import ALLOWED_ORIGINS, ALLOWED_HOSTS
 from core.rate_limit import limiter
 from api.routes import router
+from core.db_errors import db_integrity_http_exception
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import Response
@@ -30,6 +32,12 @@ async def rate_limit_handler(request: Request, exc):
         status_code=429,
         content={"detail": "Too many requests. Please try again later."}
     )
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error_handler(request: Request, exc: IntegrityError):
+    parsed = db_integrity_http_exception(exc)
+    return JSONResponse(status_code=parsed.status_code, content={"detail": parsed.detail})
 
 
 # Strict CORS
